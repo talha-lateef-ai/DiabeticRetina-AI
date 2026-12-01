@@ -8,12 +8,11 @@ import joblib
 import torch
 import torch.nn as nn
 
-from PIL import Image, ImageFile
+from PIL import Image
 from torchvision import transforms, models
 
-# --------------------------------
-# 1. APP CONFIGURATION
-# --------------------------------
+
+# ---------------- PAGE SETTINGS ----------------
 
 st.set_page_config(
     page_title="DiabeticRetina AI",
@@ -21,57 +20,41 @@ st.set_page_config(
     layout="centered"
 )
 
-ImageFile.LOAD_TRUNCATED_IMAGES = True
-
 BASE_DIR = Path(__file__).resolve().parent
 
 MODEL_PATH = BASE_DIR / "model.pkl"
 PCA_PATH = BASE_DIR / "pca.pkl"
 
-LABELS = {
-    0: "No DR",
-    1: "Mild",
-    2: "Moderate",
-    3: "Severe",
-    4: "Proliferative DR"
-}
 
-# --------------------------------
-# 2. APP INTERFACE
-# --------------------------------
+# ---------------- SYSTEM STATUS ----------------
 
 st.title("👁️ DiabeticRetina AI")
-
 st.subheader("Diabetic Retinopathy Classification")
 
+st.write("## System Status")
+st.write("Checking model files...")
+
+st.write("App directory:", str(BASE_DIR))
+
 st.write(
-    "Upload a retinal fundus image to get "
-    "a predicted diabetic retinopathy grade."
+    "Repository files:",
+    [p.name for p in BASE_DIR.iterdir()]
+)
+
+st.write(
+    "model.pkl:",
+    "Found" if MODEL_PATH.exists() else "Missing"
+)
+
+st.write(
+    "pca.pkl:",
+    "Found" if PCA_PATH.exists() else "Missing"
 )
 
 st.divider()
 
-# --------------------------------
-# 3. CHECK MODEL FILES
-# --------------------------------
 
-st.sidebar.header("System Status")
-
-st.sidebar.write("Checking model files...")
-
-if MODEL_PATH.exists():
-    st.sidebar.success("model.pkl found")
-else:
-    st.sidebar.error("model.pkl missing")
-
-if PCA_PATH.exists():
-    st.sidebar.success("pca.pkl found")
-else:
-    st.sidebar.error("pca.pkl missing")
-
-# --------------------------------
-# 4. LOAD TRAINED MODELS
-# --------------------------------
+# ---------------- MODEL LOADING ----------------
 
 @st.cache_resource
 def load_models():
@@ -89,7 +72,6 @@ def load_models():
     pca = joblib.load(PCA_PATH)
     rf_model = joblib.load(MODEL_PATH)
 
-    # Load pretrained ResNet18
     resnet = models.resnet18(
         weights=models.ResNet18_Weights.IMAGENET1K_V1
     )
@@ -101,158 +83,122 @@ def load_models():
 
 
 try:
+    pca, rf_model, resnet = load_models()
 
-    with st.spinner("Loading AI model..."):
-
-        pca, rf_model, resnet = load_models()
-
-    st.success("AI model loaded successfully!")
+    st.success("AI Model Loaded Successfully!")
 
 except Exception as e:
-
     st.error("Model loading failed!")
-
     st.exception(e)
 
     st.info(
-        "Check whether model.pkl and pca.pkl "
-        "are present in the repository root."
+        "Please check the Repository files list above. "
+        "Ensure model.pkl and pca.pkl are in the repository root."
     )
 
     st.stop()
 
-# --------------------------------
-# 5. IMAGE PREPROCESSING
-# --------------------------------
+
+# ---------------- IMAGE PROCESSING ----------------
 
 transform = transforms.Compose([
-
     transforms.Resize((224, 224)),
-
     transforms.ToTensor(),
-
     transforms.Normalize(
         mean=[0.5, 0.5, 0.5],
         std=[0.5, 0.5, 0.5]
     )
-
 ])
 
-# --------------------------------
-# 6. IMAGE UPLOAD
-# --------------------------------
+
+# ---------------- CLASS LABELS ----------------
+
+class_names = {
+    0: "No Diabetic Retinopathy",
+    1: "Mild",
+    2: "Moderate",
+    3: "Severe",
+    4: "Proliferative Diabetic Retinopathy"
+}
+
+
+# ---------------- IMAGE UPLOAD ----------------
+
+st.header("Upload Retinal Image")
 
 uploaded_file = st.file_uploader(
     "Choose a retinal fundus image",
     type=["jpg", "jpeg", "png"]
 )
 
-# --------------------------------
-# 7. IMAGE DISPLAY AND PREDICTION
-# --------------------------------
+
+# ---------------- PREDICTION ----------------
 
 if uploaded_file is not None:
 
-    try:
+    image = Image.open(uploaded_file).convert("RGB")
 
-        image = Image.open(uploaded_file).convert("RGB")
+    st.image(
+        image,
+        caption="Uploaded Retinal Image",
+        use_container_width=True
+    )
 
-        st.image(
-            image,
-            caption="Uploaded Retinal Image",
-            use_container_width=True
-        )
+    if st.button("Predict Diabetic Retinopathy"):
 
-        if st.button(
-            "Analyze Image",
-            type="primary",
-            use_container_width=True
-        ):
+        try:
+            input_tensor = transform(image).unsqueeze(0)
 
-            with st.spinner("Analyzing retinal image..."):
+            with torch.no_grad():
+                features = resnet(input_tensor)
 
-                # Convert image into tensor
-                image_tensor = transform(image).unsqueeze(0)
+            features = features.numpy()
 
-                # Extract ResNet18 features
-                with torch.no_grad():
+            pca_features = pca.transform(features)
 
-                    features = resnet(image_tensor)
+            prediction = rf_model.predict(pca_features)[0]
 
-                    features = features.cpu().numpy()
+            st.subheader("Prediction Result")
 
-                # Apply PCA transformation
-                reduced_features = pca.transform(features)
+            st.success(
+                class_names.get(
+                    int(prediction),
+                    f"Unknown class: {prediction}"
+                )
+            )
 
-                # Check feature dimensions
-                if reduced_features.shape[1] != 100:
-                    raise ValueError(
-                        "Unexpected PCA feature dimensions."
+            if hasattr(rf_model, "predict_proba"):
+
+                probabilities = rf_model.predict_proba(
+                    pca_features
+                )[0]
+
+                st.subheader("Prediction Probabilities")
+
+                for class_id, probability in enumerate(probabilities):
+
+                    label = class_names.get(
+                        int(rf_model.classes_[class_id]),
+                        "Unknown"
                     )
 
-                # Random Forest prediction
-                prediction = int(
-                    rf_model.predict(reduced_features)[0]
-                )
-
-                if prediction not in LABELS:
-                    raise ValueError(
-                        f"Unknown predicted class: {prediction}"
+                    st.write(
+                        f"{label}: {probability * 100:.2f}%"
                     )
 
-                # Display result
-                st.divider()
+                    st.progress(float(probability))
 
-                st.subheader("Prediction Result")
+        except Exception as e:
+            st.error("Prediction failed!")
+            st.exception(e)
 
-                st.success(
-                    f"Predicted DR Grade: {prediction}"
-                )
 
-                st.title(LABELS[prediction])
-
-                # Display class probabilities
-                if hasattr(rf_model, "predict_proba"):
-
-                    probabilities = rf_model.predict_proba(
-                        reduced_features
-                    )[0]
-
-                    st.subheader("Class Probabilities")
-
-                    for class_id, probability in zip(
-                        rf_model.classes_,
-                        probabilities
-                    ):
-
-                        class_name = LABELS[int(class_id)]
-
-                        st.write(
-                            f"{class_name}: "
-                            f"{probability * 100:.2f}%"
-                        )
-
-                        st.progress(
-                            float(probability)
-                        )
-
-    except Exception as e:
-
-        st.error("Image prediction failed.")
-
-        st.exception(e)
-
-# --------------------------------
-# 8. MEDICAL DISCLAIMER
-# --------------------------------
+# ---------------- DISCLAIMER ----------------
 
 st.divider()
 
 st.warning(
-    "Medical Disclaimer: This AI project is for "
-    "educational and research purposes only. "
-    "It is not a medical diagnosis or a replacement "
-    "for professional eye examination."
+    "Disclaimer: This application is for educational "
+    "and research purposes only. It is not a substitute "
+    "for professional medical diagnosis."
 )
-
-st.caption("DiabeticRetina AI | Machine Learning Project")
